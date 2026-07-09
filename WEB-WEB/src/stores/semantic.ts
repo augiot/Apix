@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
+import { USE_MOCK, get, post, patch } from '@/api/client'
 
 export interface DataSource {
   id: string
@@ -177,12 +178,46 @@ export const useSemanticStore = defineStore('semantic', () => {
   const tablesCount = computed(() => tables.value.length)
   const metricsCount = computed(() => metrics.value.length)
 
+  const loadAll = async () => {
+    if (USE_MOCK) return
+    try {
+      const [ds, mt, h] = await Promise.all([
+        get<any[]>('/api/semantic/datasources'),
+        get<any[]>('/api/semantic/metrics'),
+        get<any[]>('/api/semantic/history').catch(() => []),
+      ])
+      dataSources.value = (ds || []).map((d: any) => ({
+        id: d.id, name: d.name, type: d.type, host: d.host, port: d.port,
+        database: d.database, username: d.username, tables: 0,
+        status: d.status, lastSyncAt: d.lastSyncAt, owner: '', tags: d.tags || [],
+      }))
+      metrics.value = (mt || []).map((m: any) => ({
+        id: m.id, name: m.name, code: m.code, description: m.description,
+        category: m.category, owner: m.owner, type: m.type, sql: m.sql,
+        sourceTable: m.sourceTable, sourceColumns: m.sourceColumns || [],
+        refresh: m.refresh, unit: m.unit, updatedAt: m.updatedAt,
+      }))
+      if (Array.isArray(h)) {
+        history.value = h.map((x: any) => ({
+          id: x.id, question: x.question, sql: x.sql, explanation: x.explanation,
+          rows: x.rows, duration: x.duration, createdAt: x.createdAt, chartType: x.chartType,
+        }))
+      }
+    } catch (e) { /* ignore */ }
+  }
+
   function getDs(id: string) { return dataSources.value.find(s => s.id === id) }
   function getTable(id: string) { return tables.value.find(t => t.id === id) }
   function getMetric(id: string) { return metrics.value.find(m => m.id === id) }
 
   function addDs(ds: Omit<DataSource, 'id'>) {
-    const id = 'ds' + (dataSources.value.length + 1)
+    if (USE_MOCK) {
+      const id = 'ds' + (dataSources.value.length + 1)
+      dataSources.value.push({ id, ...ds })
+      return id
+    }
+    post('/api/semantic/datasources', ds).catch(() => {})
+    const id = 'ds-pending-' + Date.now()
     dataSources.value.push({ id, ...ds })
     return id
   }
@@ -210,6 +245,7 @@ export const useSemanticStore = defineStore('semantic', () => {
   function addHistory(h: Omit<NlQueryHistory, 'id' | 'createdAt'>) {
     const id = 'h' + (history.value.length + 1)
     history.value.unshift({ id, createdAt: '刚刚', ...h })
+    if (!USE_MOCK) post('/api/semantic/history', h).catch(() => {})
     return id
   }
 
@@ -219,6 +255,6 @@ export const useSemanticStore = defineStore('semantic', () => {
     getDs, getTable, getMetric,
     addDs, removeDs, updateDs,
     addMetric, updateMetric, removeMetric,
-    addHistory
+    addHistory, loadAll,
   }
 })

@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { nanoid } from 'nanoid'
+import { USE_MOCK } from '@/api/client'
+import { makeAgentWs, type ApixWS, type WsEnvelope } from '@/api/ws'
 
 export type Role = 'user' | 'assistant' | 'system'
 export type MsgType = 'text' | 'tool_call' | 'tool_result' | 'plan' | 'code' | 'table'
@@ -286,6 +288,30 @@ export const useChatStore = defineStore('chat', () => {
     if (m) m.liked = m.liked === val ? null : val
   }
 
+  let ws: ApixWS | null = null
+  let wsClientId = ''
+  const ensureWS = (): ApixWS | null => {
+    if (USE_MOCK) return null
+    if (ws) return ws
+    wsClientId = 'c-' + nanoid(6)
+    ws = makeAgentWs('web', wsClientId, '')
+    ws.on('message', (env: WsEnvelope) => handleEnvelope(env))
+    ws.connect()
+    return ws
+  }
+
+  const handleEnvelope = (env: WsEnvelope) => {
+    const data = env.data || {}
+    if (env.action === 'delta' && streaming.value) {
+      appendMessageContent(streaming.value.msgId, data.delta || '')
+    } else if (env.action === 'done' && streaming.value) {
+      streaming.value = null
+    } else if (env.action === 'error') {
+      console.error('[agent ws]', data)
+      if (streaming.value) streaming.value = null
+    }
+  }
+
   async function send(text: string) {
     if (!text.trim()) return
     let sid = currentSessionId.value
@@ -295,6 +321,23 @@ export const useChatStore = defineStore('chat', () => {
     addMessage(sid, { role: 'user', type: 'text', content: text })
     if (s.messageIds.length === 1) {
       s.title = text.length > 22 ? text.slice(0, 22) + '…' : text
+    }
+
+    if (!USE_MOCK) {
+      const assistantId = addMessage(sid, { role: 'assistant', type: 'text', content: '' })
+      streaming.value = { sessionId: sid, msgId: assistantId }
+      const sock = ensureWS()
+      if (!sock) { streaming.value = null; return }
+      const sent = sock.send({
+        action: 'chat_with_llm',
+        data: { session_id: sid, agent: s.agent, model: s.model, prompt: text, message_id: assistantId },
+      })
+      if (!sent) {
+        setTimeout(() => {
+          if (streaming.value && streaming.value.msgId === assistantId) streaming.value = null
+        }, 4000)
+      }
+      return
     }
 
     // scripted: pick a sample if user text contains certain keywords
@@ -339,6 +382,9 @@ export const useChatStore = defineStore('chat', () => {
 
   function stop() {
     streaming.value = null
+    if (!USE_MOCK && ws) {
+      try { ws.send({ action: 'abort_generation', data: {} }) } catch { /* ignore */ }
+    }
   }
 
   // bootstrap welcome
